@@ -157,6 +157,37 @@ class ScreenReaderBotService : Service() {
         }
 
         windowManager.addView(cropView, cropParams)
+        
+        val resizeHandle = cropView.findViewById<View>(R.id.btnResizeHandle)
+val minSizePx = (80 * resources.displayMetrics.density).toInt()
+
+resizeHandle.setOnTouchListener(object : View.OnTouchListener {
+    private var startWidth = 0
+    private var startHeight = 0
+    private var startTouchX = 0f
+    private var startTouchY = 0f
+
+    override fun onTouch(v: View, event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                startWidth = cropView.width
+                startHeight = cropView.height
+                startTouchX = event.rawX
+                startTouchY = event.rawY
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = (event.rawX - startTouchX).toInt()
+                val dy = (event.rawY - startTouchY).toInt()
+                cropParams.width = (startWidth + dx).coerceAtLeast(minSizePx)
+                cropParams.height = (startHeight + dy).coerceAtLeast(minSizePx)
+                windowManager.updateViewLayout(cropView, cropParams)
+                return true
+            }
+        }
+        return false
+    }
+})
 
         cropView.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
