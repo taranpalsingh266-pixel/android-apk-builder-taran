@@ -12,6 +12,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -141,8 +145,9 @@ class ScreenReaderBotService : Service() {
         }
 
         val density = resources.displayMetrics.density
-        val boxWidth = (220 * density).toInt()
-        val boxHeight = (80 * density).toInt()
+        // Larger default starting size (300dp x 120dp)
+        val boxWidth = (300 * density).toInt()
+        val boxHeight = (120 * density).toInt()
 
         cropParams = WindowManager.LayoutParams(
             boxWidth,
@@ -157,37 +162,37 @@ class ScreenReaderBotService : Service() {
         }
 
         windowManager.addView(cropView, cropParams)
-        
+
         val resizeHandle = cropView.findViewById<View>(R.id.btnResizeHandle)
-val minSizePx = (80 * resources.displayMetrics.density).toInt()
+        val minSizePx = (80 * resources.displayMetrics.density).toInt()
 
-resizeHandle.setOnTouchListener(object : View.OnTouchListener {
-    private var startWidth = 0
-    private var startHeight = 0
-    private var startTouchX = 0f
-    private var startTouchY = 0f
+        resizeHandle.setOnTouchListener(object : View.OnTouchListener {
+            private var startWidth = 0
+            private var startHeight = 0
+            private var startTouchX = 0f
+            private var startTouchY = 0f
 
-    override fun onTouch(v: View, event: MotionEvent): Boolean {
-        when (event.action) {
-            MotionEvent.ACTION_DOWN -> {
-                startWidth = cropView.width
-                startHeight = cropView.height
-                startTouchX = event.rawX
-                startTouchY = event.rawY
-                return true
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startWidth = cropView.width
+                        startHeight = cropView.height
+                        startTouchX = event.rawX
+                        startTouchY = event.rawY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - startTouchX).toInt()
+                        val dy = (event.rawY - startTouchY).toInt()
+                        cropParams.width = (startWidth + dx).coerceAtLeast(minSizePx)
+                        cropParams.height = (startHeight + dy).coerceAtLeast(minSizePx)
+                        windowManager.updateViewLayout(cropView, cropParams)
+                        return true
+                    }
+                }
+                return false
             }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = (event.rawX - startTouchX).toInt()
-                val dy = (event.rawY - startTouchY).toInt()
-                cropParams.width = (startWidth + dx).coerceAtLeast(minSizePx)
-                cropParams.height = (startHeight + dy).coerceAtLeast(minSizePx)
-                windowManager.updateViewLayout(cropView, cropParams)
-                return true
-            }
-        }
-        return false
-    }
-})
+        })
 
         cropView.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
@@ -325,25 +330,66 @@ resizeHandle.setOnTouchListener(object : View.OnTouchListener {
         }, 150)
     }
 
+    private fun preprocessForOcr(src: Bitmap): Bitmap {
+        // Upscale 2x so small text is easier for ML Kit to read
+        val scaled = Bitmap.createScaledBitmap(
+            src,
+            src.width * 2,
+            src.height * 2,
+            true
+        )
+
+        // Convert to high-contrast grayscale
+        val result = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        val paint = Paint()
+
+        val grayMatrix = ColorMatrix().apply { setSaturation(0f) }
+        val contrast = 1.6f
+        val translate = (-0.5f * contrast + 0.5f) * 255f
+        grayMatrix.postConcat(
+            ColorMatrix(
+                floatArrayOf(
+                    contrast, 0f, 0f, 0f, translate,
+                    0f, contrast, 0f, 0f, translate,
+                    0f, 0f, contrast, 0f, translate,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        paint.colorFilter = ColorMatrixColorFilter(grayMatrix)
+        canvas.drawBitmap(scaled, 0f, 0f, paint)
+        scaled.recycle()
+
+        return result
+    }
+
     private fun readTextFromBitmap(bitmap: Bitmap) {
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
+        val processedBitmap = preprocessForOcr(bitmap)
+        bitmap.recycle()
+
+        val inputImage = InputImage.fromBitmap(processedBitmap, 0)
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
         recognizer.process(inputImage)
             .addOnSuccessListener { visionText ->
-                val extractedText = visionText.text
-                if (extractedText.isNotBlank()) {
+                val cleanText = visionText.text
+                    .replace("\n", " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+
+                if (cleanText.isNotBlank()) {
                     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Screen Text", extractedText))
-                    Toast.makeText(this, "Copied:\n$extractedText", Toast.LENGTH_LONG).show()
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Screen Text", cleanText))
+                    Toast.makeText(this, "Copied:\n$cleanText", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, "No text found in box", Toast.LENGTH_SHORT).show()
                 }
-                bitmap.recycle()
+                processedBitmap.recycle()
             }
             .addOnFailureListener { e ->
                 Toast.makeText(this, "OCR failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                bitmap.recycle()
+                processedBitmap.recycle()
             }
     }
 
