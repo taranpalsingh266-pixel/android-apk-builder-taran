@@ -280,7 +280,7 @@ class ScreenReaderBotService : Service() {
         })
     }
 
-    private fun captureAndReadScreen() {
+    private fun captureAndReadScreen(retryCount: Int = 0) {
         val reader = imageReader ?: run {
             Toast.makeText(this, "Screen capture not ready", Toast.LENGTH_SHORT).show()
             return
@@ -293,17 +293,11 @@ class ScreenReaderBotService : Service() {
         val width = cropView.width.coerceAtMost(screenWidth - left)
         val height = cropView.height.coerceAtMost(screenHeight - top)
 
-        floatingView.visibility = View.INVISIBLE
-        cropView.visibility = View.INVISIBLE
-
-        // Drain any old frames sitting in the buffer before waiting for the fresh screen
-        var staleImage = reader.acquireLatestImage()
-        while (staleImage != null) {
-            staleImage.close()
-            staleImage = reader.acquireLatestImage()
+        if (retryCount == 0) {
+            floatingView.visibility = View.INVISIBLE
+            cropView.visibility = View.INVISIBLE
         }
 
-        // Wait 350ms so Android draws the fresh screen without the green box or floating bar
         handler.postDelayed({
             val image = reader.acquireLatestImage()
             if (image != null) {
@@ -328,17 +322,19 @@ class ScreenReaderBotService : Service() {
                 } finally {
                     image.close()
                 }
+                floatingView.visibility = View.VISIBLE
+                cropView.visibility = View.VISIBLE
+            } else if (retryCount < 3) {
+                captureAndReadScreen(retryCount + 1)
             } else {
-                Toast.makeText(this, "No new frame yet, tap Read Text again", Toast.LENGTH_SHORT).show()
+                floatingView.visibility = View.VISIBLE
+                cropView.visibility = View.VISIBLE
+                Toast.makeText(this, "Could not grab screen frame, please try again", Toast.LENGTH_SHORT).show()
             }
-
-            floatingView.visibility = View.VISIBLE
-            cropView.visibility = View.VISIBLE
-        }, 350)
+        }, if (retryCount == 0) 200L else 150L)
     }
 
     private fun preprocessForOcr(src: Bitmap): Bitmap {
-        // 3x upscale helps ML Kit distinguish curved/handwritten strokes and small characters
         val scaled = Bitmap.createScaledBitmap(
             src,
             src.width * 3,
@@ -346,7 +342,6 @@ class ScreenReaderBotService : Service() {
             true
         )
 
-        // Grayscale with moderate contrast (1.3f) so thin letter strokes aren't broken
         val result = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
         val paint = Paint().apply {
