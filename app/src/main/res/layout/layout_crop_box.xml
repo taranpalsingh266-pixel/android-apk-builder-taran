@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<View xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/cropFrame"
-    android:layout_width="220dp"
-    android:layout_height="80dp"
-    android:background="@drawable/bg_crop_border" />
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cropBoxRoot"
+    android:layout_width="300dp"
+    android:layout_height="120dp"
+    android:background="@drawable/bg_crop_border">
+
+    <!-- Bottom-right drag handle to resize the box -->
+    <View
+        android:id="@+id/btnResizeHandle"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_gravity="bottom|end"
+        android:background="#00E676" />
+
+</FrameLayout>
