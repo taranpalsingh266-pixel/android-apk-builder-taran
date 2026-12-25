@@ -392,16 +392,45 @@ class ScreenReaderBotService : Service() {
                 if (cleanText.isNotBlank()) {
                     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("Screen Text", cleanText))
-                    Toast.makeText(this, "Copied:\n\$cleanText", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Copied:\n$cleanText", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, "No text found in box", Toast.LENGTH_SHORT).show()
                 }
                 processedBitmap.recycle()
             }
             .addOnFailureListener { e ->
-                Toast.makeText(this, "OCR failed: \${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "OCR failed: ${e.message}", Toast.LENGTH_SHORT).show()
                 processedBitmap.recycle()
             }
     }
 
-    private fun createNotification
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Screen Reader Bot",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        return NotificationCompat.Builder(this, channelId)
+            .setContentTitle("Screen Reader Bot Running")
+            .setContentText("Drag the green box over text and tap 'Read Text'.")
+            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        virtualDisplay?.release()
+        imageReader?.close()
+        mediaProjection?.stop()
+        if (::floatingView.isInitialized) windowManager.removeView(floatingView)
+        if (::cropView.isInitialized) windowManager.removeView(cropView)
+    }
+}
