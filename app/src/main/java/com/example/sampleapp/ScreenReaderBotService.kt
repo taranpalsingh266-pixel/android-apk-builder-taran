@@ -145,7 +145,6 @@ class ScreenReaderBotService : Service() {
         }
 
         val density = resources.displayMetrics.density
-        // Larger default starting size (300dp x 120dp)
         val boxWidth = (300 * density).toInt()
         val boxHeight = (120 * density).toInt()
 
@@ -297,6 +296,14 @@ class ScreenReaderBotService : Service() {
         floatingView.visibility = View.INVISIBLE
         cropView.visibility = View.INVISIBLE
 
+        // Drain any old frames sitting in the buffer before waiting for the fresh screen
+        var staleImage = reader.acquireLatestImage()
+        while (staleImage != null) {
+            staleImage.close()
+            staleImage = reader.acquireLatestImage()
+        }
+
+        // Wait 350ms so Android draws the fresh screen without the green box or floating bar
         handler.postDelayed({
             val image = reader.acquireLatestImage()
             if (image != null) {
@@ -322,30 +329,33 @@ class ScreenReaderBotService : Service() {
                     image.close()
                 }
             } else {
-                Toast.makeText(this, "Could not capture screen frame, try again", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "No new frame yet, tap Read Text again", Toast.LENGTH_SHORT).show()
             }
 
             floatingView.visibility = View.VISIBLE
             cropView.visibility = View.VISIBLE
-        }, 150)
+        }, 350)
     }
 
     private fun preprocessForOcr(src: Bitmap): Bitmap {
-        // Upscale 2x so small text is easier for ML Kit to read
+        // 3x upscale helps ML Kit distinguish curved/handwritten strokes and small characters
         val scaled = Bitmap.createScaledBitmap(
             src,
-            src.width * 2,
-            src.height * 2,
+            src.width * 3,
+            src.height * 3,
             true
         )
 
-        // Convert to high-contrast grayscale
+        // Grayscale with moderate contrast (1.3f) so thin letter strokes aren't broken
         val result = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
-        val paint = Paint()
+        val paint = Paint().apply {
+            isAntiAlias = true
+            isFilterBitmap = true
+        }
 
         val grayMatrix = ColorMatrix().apply { setSaturation(0f) }
-        val contrast = 1.6f
+        val contrast = 1.3f
         val translate = (-0.5f * contrast + 0.5f) * 255f
         grayMatrix.postConcat(
             ColorMatrix(
@@ -373,7 +383,8 @@ class ScreenReaderBotService : Service() {
 
         recognizer.process(inputImage)
             .addOnSuccessListener { visionText ->
-                val cleanText = visionText.text
+                val cleanText = visionText.textBlocks
+                    .joinToString(" ") { block -> block.text }
                     .replace("\n", " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
@@ -381,45 +392,16 @@ class ScreenReaderBotService : Service() {
                 if (cleanText.isNotBlank()) {
                     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("Screen Text", cleanText))
-                    Toast.makeText(this, "Copied:\n$cleanText", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Copied:\n\$cleanText", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, "No text found in box", Toast.LENGTH_SHORT).show()
                 }
                 processedBitmap.recycle()
             }
             .addOnFailureListener { e ->
-                Toast.makeText(this, "OCR failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "OCR failed: \${e.message}", Toast.LENGTH_SHORT).show()
                 processedBitmap.recycle()
             }
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                "Screen Reader Bot",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(): Notification {
-        return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Screen Reader Bot Running")
-            .setContentText("Drag the green box over text and tap 'Read Text'.")
-            .setSmallIcon(android.R.drawable.ic_menu_search)
-            .setOngoing(true)
-            .build()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        virtualDisplay?.release()
-        imageReader?.close()
-        mediaProjection?.stop()
-        if (::floatingView.isInitialized) windowManager.removeView(floatingView)
-        if (::cropView.isInitialized) windowManager.removeView(cropView)
-    }
-}
+    private fun createNotification
