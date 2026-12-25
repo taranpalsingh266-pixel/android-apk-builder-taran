@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/floatingRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="#1E293B"
+    android:orientation="horizontal"
+    android:padding="10dp"
+    android:elevation="8dp">
+
+    <Button
+        android:id="@+id/btnReadScreen"
+        android:layout_width="wrap_content"
+        android:layout_height="40dp"
+        android:text="Read Text"
+        android:textSize="12sp" />
+
+    <Button
+        android:id="@+id/btnClose"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="6dp"
+        android:text="X"
+        android:textSize="12sp" />
+</LinearLayout>
