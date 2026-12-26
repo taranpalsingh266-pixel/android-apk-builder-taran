@@ -17,6 +17,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -56,6 +57,9 @@ class ScreenReaderBotService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val channelId = "screen_reader_bot_channel"
+
+    private var captureRequested = false
+    private var pendingCropRect: Rect? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,8 +122,47 @@ class ScreenReaderBotService : Service() {
             screenWidth,
             screenHeight,
             PixelFormat.RGBA_8888,
-            2
-        )
+            3
+        ).apply {
+            setOnImageAvailableListener({ reader ->
+                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val crop = pendingCropRect
+                    if (captureRequested && crop != null) {
+                        captureRequested = false
+                        pendingCropRect = null
+
+                        val planes = image.planes
+                        val buffer = planes[0].buffer
+                        val pixelStride = planes[0].pixelStride
+                        val rowStride = planes[0].rowStride
+                        val rowPadding = rowStride - pixelStride * screenWidth
+
+                        val fullBitmap = Bitmap.createBitmap(
+                            screenWidth + rowPadding / pixelStride,
+                            screenHeight,
+                            Bitmap.Config.ARGB_8888
+                        )
+                        fullBitmap.copyPixelsFromBuffer(buffer)
+
+                        val safeLeft = crop.left.coerceIn(0, fullBitmap.width - 1)
+                        val safeTop = crop.top.coerceIn(0, fullBitmap.height - 1)
+                        val safeWidth = crop.width().coerceAtMost(fullBitmap.width - safeLeft).coerceAtLeast(1)
+                        val safeHeight = crop.height().coerceAtMost(fullBitmap.height - safeTop).coerceAtLeast(1)
+
+                        val targetBitmap = Bitmap.createBitmap(fullBitmap, safeLeft, safeTop, safeWidth, safeHeight)
+                        fullBitmap.recycle()
+
+                        readTextFromBitmap(targetBitmap)
+
+                        floatingView.visibility = View.VISIBLE
+                        cropView.visibility = View.VISIBLE
+                    }
+                } finally {
+                    image.close()
+                }
+            }, handler)
+        }
 
         virtualDisplay = mediaProjection?.createVirtualDisplay(
             "ScreenReaderDisplay",
@@ -152,7 +195,8 @@ class ScreenReaderBotService : Service() {
             boxWidth,
             boxHeight,
             layoutFlag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -250,7 +294,7 @@ class ScreenReaderBotService : Service() {
         }
 
         floatingView.findViewById<Button>(R.id.btnReadScreen).setOnClickListener {
-            captureAndReadScreen()
+            requestScreenCapture()
         }
 
         floatingView.setOnTouchListener(object : View.OnTouchListener {
@@ -280,8 +324,8 @@ class ScreenReaderBotService : Service() {
         })
     }
 
-    private fun captureAndReadScreen(retryCount: Int = 0) {
-        val reader = imageReader ?: run {
+    private fun requestScreenCapture() {
+        if (imageReader == null) {
             Toast.makeText(this, "Screen capture not ready", Toast.LENGTH_SHORT).show()
             return
         }
@@ -290,48 +334,28 @@ class ScreenReaderBotService : Service() {
         cropView.getLocationOnScreen(location)
         val left = location[0].coerceIn(0, screenWidth - 1)
         val top = location[1].coerceIn(0, screenHeight - 1)
-        val width = cropView.width.coerceAtMost(screenWidth - left)
-        val height = cropView.height.coerceAtMost(screenHeight - top)
+        val right = (left + cropView.width).coerceAtMost(screenWidth)
+        val bottom = (top + cropView.height).coerceAtMost(screenHeight)
 
-        if (retryCount == 0) {
-            floatingView.visibility = View.INVISIBLE
-            cropView.visibility = View.INVISIBLE
-        }
+        pendingCropRect = Rect(left, top, right, bottom)
+
+        // Hide overlays so the compositor draws the exact screen layers underneath
+        floatingView.visibility = View.INVISIBLE
+        cropView.visibility = View.INVISIBLE
 
         handler.postDelayed({
-            val image = reader.acquireLatestImage()
-            if (image != null) {
-                try {
-                    val planes = image.planes
-                    val buffer = planes[0].buffer
-                    val pixelStride = planes[0].pixelStride
-                    val rowStride = planes[0].rowStride
-                    val rowPadding = rowStride - pixelStride * screenWidth
+            captureRequested = true
+        }, 120)
 
-                    val fullBitmap = Bitmap.createBitmap(
-                        screenWidth + rowPadding / pixelStride,
-                        screenHeight,
-                        Bitmap.Config.ARGB_8888
-                    )
-                    fullBitmap.copyPixelsFromBuffer(buffer)
-
-                    val targetBitmap = Bitmap.createBitmap(fullBitmap, left, top, width, height)
-                    fullBitmap.recycle()
-
-                    readTextFromBitmap(targetBitmap)
-                } finally {
-                    image.close()
-                }
+        handler.postDelayed({
+            if (captureRequested) {
+                captureRequested = false
+                pendingCropRect = null
                 floatingView.visibility = View.VISIBLE
                 cropView.visibility = View.VISIBLE
-            } else if (retryCount < 3) {
-                captureAndReadScreen(retryCount + 1)
-            } else {
-                floatingView.visibility = View.VISIBLE
-                cropView.visibility = View.VISIBLE
-                Toast.makeText(this, "Could not grab screen frame, please try again", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Screen didn't refresh, try again", Toast.LENGTH_SHORT).show()
             }
-        }, if (retryCount == 0) 200L else 150L)
+        }, 1500)
     }
 
     private fun preprocessForOcr(src: Bitmap): Bitmap {
